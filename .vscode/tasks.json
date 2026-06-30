@@ -1,0 +1,51 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Run backend (FastAPI)",
+			"type": "shell",
+			"command": "cd backend; python -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
+			"isBackground": true,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Run backend (FastAPI)",
+			"type": "shell",
+			"command": "cd backend; \"../.venv/Scripts/python.exe\" -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
+			"isBackground": true,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Run backend (FastAPI venv)",
+			"type": "shell",
+			"command": "cd backend; \"../.venv/Scripts/python.exe\" -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
+			"isBackground": true,
+			"group": "build"
+		},
+		{
+			"label": "Run backend (FastAPI venv)",
+			"type": "shell",
+			"command": "cd backend; \"../.venv/Scripts/python.exe\" -m uvicorn app.main:app --reload --host 0.0.0.0 --port 8000",
+			"isBackground": true,
+			"group": "build"
+		},
+		{
+			"label": "Run backend tests",
+			"type": "shell",
+			"command": "cd backend; ../.venv/Scripts/python.exe -m pytest",
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Run backend tests",
+			"type": "shell",
+			"command": "cd backend; ../.venv/Scripts/python.exe -m pytest",
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		}
+	]
+}

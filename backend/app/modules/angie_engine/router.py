@@ -1,105 +1,119 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.modules.angie_engine.schemas import SignalRequest, SignalResponse
+from app.core.config import get_settings
+from app.modules.angie_engine.autopilot import autopilot_service
+from app.modules.angie_engine.schemas import (
+    AutopilotReadinessResponse,
+    AutopilotStartRequest,
+    AutopilotStatusResponse,
+    MarketScanResponse,
+    SignalRequest,
+    SignalResponse,
+)
+from app.modules.database.connection import SessionLocal
 from app.modules.angie_engine.service import AngieEngineService
 from app.modules.database.connection import get_db
-from app.modules.database.schemas import SignalCreate, TradeCreate
 from app.modules.database.service import DatabaseService
-from app.modules.order_executor.schemas import OrderRequest
-from app.modules.order_executor.service import OrderExecutorService
-from app.modules.risk_manager.schemas import RiskCheckRequest
-from app.modules.risk_manager.service import RiskManagerService
+from app.modules.monitoring.service import monitoring_service
+from app.modules.order_executor.ib_client import check_ib_connection
 
 router = APIRouter()
 service = AngieEngineService()
-order_service = OrderExecutorService()
-risk_service = RiskManagerService()
-db_service = DatabaseService()
+
+
+def _evaluate_autopilot_readiness() -> AutopilotReadinessResponse:
+    db_connected = DatabaseService().health().status == "connected"
+
+    settings_exists = False
+    if db_connected:
+        db = SessionLocal()
+        try:
+            settings_exists = DatabaseService().get_latest_settings(db) is not None
+        except SQLAlchemyError:
+            db_connected = False
+            settings_exists = False
+        finally:
+            db.close()
+
+    cfg = get_settings()
+    ib_enabled = bool(cfg.ib_enabled)
+    ib_connected = None
+    if ib_enabled:
+        try:
+            ib_connected = bool(check_ib_connection())
+        except Exception:
+            ib_connected = False
+
+    blockers: list[str] = []
+    if not db_connected:
+        blockers.append("database_unavailable")
+    if not settings_exists:
+        blockers.append("settings_missing")
+    if ib_enabled and not ib_connected:
+        blockers.append("ibkr_unavailable")
+
+    return AutopilotReadinessResponse(
+        ready=not blockers,
+        db_connected=db_connected,
+        settings_exists=settings_exists,
+        ib_enabled=ib_enabled,
+        ib_connected=ib_connected,
+        blockers=blockers,
+    )
+
+
+def _ensure_autopilot_readiness() -> None:
+    readiness = _evaluate_autopilot_readiness()
+    if not readiness.ready:
+        monitoring_service.increment("autopilot.readiness_fail_total")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "message": "Autopilot readiness check failed.",
+                "readiness": readiness.model_dump(),
+            },
+        )
+    monitoring_service.increment("autopilot.readiness_ok_total")
 
 
 @router.post("/signal", response_model=SignalResponse)
 def create_signal(payload: SignalRequest, db: Session = Depends(get_db)) -> SignalResponse:
-    response = service.generate_signal(db, payload)
-    db_service.create_signal(
-        db,
-        SignalCreate(
-            symbol=response.symbol,
-            horizon=payload.horizon,
-            action=response.action,
-            confidence=response.confidence,
-            price=response.price,
-            change_pct=response.change_pct,
-            reason=response.reason,
-        ),
-    )
-    if response.action not in {"buy", "sell"}:
-        return response
+    return service.process_signal(db, payload)
 
-    open_trade = None
-    if response.action == "sell":
-        open_trade = db_service.get_open_trade_by_symbol(db, response.symbol)
-        if not open_trade:
-            return SignalResponse(
-                **response.model_dump(),
-                action="hold",
-                reason="no_open_trade",
-            )
 
-    risk_check = risk_service.evaluate(
-        db,
-        RiskCheckRequest(
-            symbol=response.symbol,
-            quantity=1.0,
-            side=response.action,
-        ),
-    )
-    if not risk_check.allowed:
-        return SignalResponse(
-            **response.model_dump(),
-            action="hold",
-            reason=risk_check.reason,
-        )
+@router.get("/market-scan", response_model=MarketScanResponse)
+def market_scan(
+    top_n: int = Query(default=10, ge=1, le=50),
+    horizon: str = Query(default="intraday"),
+    only_actionable: bool = Query(default=True),
+) -> MarketScanResponse:
+    return service.market_scan(top_n=top_n, horizon=horizon, only_actionable=only_actionable)
 
-    order_qty = risk_check.approved_quantity or 1.0
-    settings = db_service.get_latest_settings(db)
-    stop_loss = None
-    trailing_stop = None
-    if response.action == "buy" and settings and response.price is not None:
-        if settings.stop_loss_pct > 0:
-            stop_loss = response.price * (1 - settings.stop_loss_pct)
-        if settings.trailing_pct > 0:
-            trailing_stop = response.price * settings.trailing_pct
 
-    order_response = order_service.place_order(
-        OrderRequest(
-            symbol=response.symbol,
-            side=response.action,
-            quantity=order_qty,
-            stop_loss=stop_loss,
-            trailing_stop=trailing_stop,
-        )
-    )
+@router.get("/autopilot/status", response_model=AutopilotStatusResponse)
+def get_autopilot_status() -> AutopilotStatusResponse:
+    return autopilot_service.status()
 
-    if response.action == "buy":
-        trade = db_service.create_trade(
-            db,
-            TradeCreate(
-                symbol=response.symbol,
-                side=response.action,
-                entry_price=response.price or 0.0,
-                qty=order_response.filled_qty,
-                stop_loss=stop_loss,
-                trailing_stop=trailing_stop,
-                status="open",
-            ),
-        )
 
-        if not trade:
-            raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="Trade not saved")
+@router.get("/autopilot/readiness", response_model=AutopilotReadinessResponse)
+def get_autopilot_readiness() -> AutopilotReadinessResponse:
+    return _evaluate_autopilot_readiness()
 
-    if response.action == "sell":
-        if open_trade:
-            db_service.close_trade(db, open_trade, exit_price=response.price)
 
-    return response
+@router.post("/autopilot/start", response_model=AutopilotStatusResponse)
+def start_autopilot(payload: AutopilotStartRequest) -> AutopilotStatusResponse:
+    _ensure_autopilot_readiness()
+    return autopilot_service.start(payload)
+
+
+@router.post("/autopilot/stop", response_model=AutopilotStatusResponse)
+def stop_autopilot() -> AutopilotStatusResponse:
+    return autopilot_service.stop()
+
+
+@router.post("/autopilot/run-once", response_model=AutopilotStatusResponse)
+def run_autopilot_once(payload: AutopilotStartRequest) -> AutopilotStatusResponse:
+    _ensure_autopilot_readiness()
+    return autopilot_service.run_once(payload)

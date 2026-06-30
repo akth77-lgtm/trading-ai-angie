@@ -1,0 +1,72 @@
+Autopilot Rules (Current)
+=========================
+
+Date: 2026-03-16
+Scope: Active rule-based behavior in backend/app/modules/angie_engine/autopilot.py
+
+1) Signal Model
+- Strategy: Dynamic mean-reversion.
+- Open trade exit candidates: rebound_exit, time_stop_exit, trailing_stop_exit.
+
+2) Rebound Exit Protection
+- If signal is rebound_exit and unrealized profit < +2.0%:
+  -> Convert action to hold.
+  -> Reason: hold_below_profit_target.
+
+- If signal is rebound_exit and unrealized profit >= +2.0%:
+  -> Do not close immediately.
+  -> If trailing_stop is missing, set trailing_stop = settings.trailing_pct (default 0.5).
+  -> Hold reasons: trailing_profit_lock, trailing_active_hold.
+
+3) Trailing Stop Runtime
+- For open trades with trailing_stop set:
+  - Track trailing_high (max observed price after entry).
+  - If price drops from trailing_high by trailing_stop percent or more:
+    -> Close trade.
+    -> Reason/event: trailing_stop_exit.
+
+4) Time Stop (Still Active)
+- If holding time >= time_stop_minutes:
+  -> Sell regardless of rebound protection.
+  -> Reason: time_stop_exit.
+
+5) Guard Notes
+- trailing_pct is loaded from settings.trailing_pct.
+- If settings value is missing, fallback default trailing_pct = 0.5.
+
+
+قواعد Autopilot (الحالية)
+=========================
+
+التاريخ: 2026-03-16
+النطاق: السلوك الفعلي المطبق حاليا في backend/app/modules/angie_engine/autopilot.py
+
+1) نموذج الإشارة
+- الاستراتيجية: Mean-Reversion ديناميكي.
+- مخارج الصفقة المفتوحة المحتملة: rebound_exit و time_stop_exit و trailing_stop_exit.
+
+2) حماية بيع الارتداد
+- إذا الإشارة rebound_exit والربح غير المحقق أقل من +2.0%:
+  -> تتحول الإشارة إلى hold.
+  -> السبب: hold_below_profit_target.
+
+- إذا الإشارة rebound_exit والربح غير المحقق >= +2.0%:
+  -> لا يتم الإغلاق الفوري.
+  -> إذا trailing_stop غير موجود يتم ضبطه من settings.trailing_pct (الافتراضي 0.5).
+  -> أسباب hold: trailing_profit_lock و trailing_active_hold.
+
+3) تشغيل الوقف المتحرك
+- للصفقات المفتوحة التي لديها trailing_stop:
+  - يتم تتبع trailing_high (أعلى سعر بعد الدخول).
+  - إذا هبط السعر من trailing_high بنسبة trailing_stop أو أكثر:
+    -> يتم إغلاق الصفقة.
+    -> السبب/الحدث: trailing_stop_exit.
+
+4) الحد الزمني (ما زال فعالا)
+- إذا مدة الاحتفاظ >= time_stop_minutes:
+  -> يتم البيع بغض النظر عن حماية rebound.
+  -> السبب: time_stop_exit.
+
+5) ملاحظات الإعدادات
+- trailing_pct يتم تحميله من settings.trailing_pct.
+- إذا لم توجد قيمة في الإعدادات يتم استخدام الافتراضي trailing_pct = 0.5.
